@@ -25,6 +25,10 @@ button{width:100%;padding:14px;margin-bottom:8px;border:0;border-radius:10px;bac
 <button id="go">헤드폰 연결</button>
 <button id="copy">기록 복사</button>
 <button id="off">연결 끊기</button>
+<p id="count">받은 소리: 0초</p>
+<button id="play">소리 듣기 / 저장</button>
+<audio id="player" controls hidden style="width:100%"></audio>
+<a id="save" hidden download="e900.ogg">파일 저장</a>
 <div id="log"></div>
 </main>
 <script>
@@ -34,6 +38,48 @@ const log = text => { $('log').textContent += new Date().toLocaleTimeString('ko-
 const hex = view => [...new Uint8Array(view.buffer, view.byteOffset, view.byteLength)]
   .map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
 const showBattery = view => { if (!view.byteLength) return log('배터리 값이 비어 있어요'); log('배터리 ← ' + hex(view)); $('bat').textContent = view.getUint8(0) + '%'; };
+
+//AUDIO-START
+const frames = [];
+function addAudio(v) {
+  const b = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  if (b.length !== 46 || b[0] !== 0xAC || b[1] !== 0x55 || b[4] !== 0x46) return false;
+  if (b.subarray(4, 45).reduce((a, x) => a + x, 0) % 256 !== b[45]) return false;
+  frames.push(b.slice(5, 45));
+  return true;
+}
+function crc(b) {
+  let c = 0;
+  for (const x of b) {
+    c ^= x << 24;
+    for (let i = 0; i < 8; i++) c = c & 0x80000000 ? (c << 1) ^ 0x04C11DB7 : c << 1;
+  }
+  return c >>> 0;
+}
+function page(data, type, granule, seq) {
+  const p = new Uint8Array(28 + data.length), d = new DataView(p.buffer);
+  p.set([79, 103, 103, 83, 0, type]);
+  d.setUint32(6, granule, true);
+  d.setUint32(14, 900, true);
+  d.setUint32(18, seq, true);
+  p[26] = 1; p[27] = data.length; p.set(data, 28);
+  d.setUint32(22, crc(p), true);
+  return p;
+}
+function makeOgg(list) {
+  const text = s => [...s].map(c => c.charCodeAt(0));
+  const head = Uint8Array.from([...text('OpusHead'), 1, 1, 0, 0, 0x80, 0x3E, 0, 0, 0, 0, 0]);
+  const tags = Uint8Array.from([...text('OpusTags'), 4, 0, 0, 0, ...text('E900'), 0, 0, 0, 0]);
+  return [page(head, 2, 0, 0), page(tags, 0, 0, 1),
+    ...list.map((f, i) => page(f, i === list.length - 1 ? 4 : 0, (i + 1) * 960, i + 2))];
+}
+//AUDIO-END
+$('play').onclick = () => {
+  if (!frames.length) return log('받은 소리가 아직 없어요.');
+  const url = URL.createObjectURL(new Blob(makeOgg(frames), { type: 'audio/ogg' }));
+  $('player').src = $('save').href = url;
+  $('player').hidden = $('save').hidden = false;
+};
 
 async function listen(service, id, name, handler) {
   try {
@@ -62,7 +108,7 @@ $('go').onclick = async () => {
         const service = await gatt.getPrimaryService(sid);
         for (const id of ids) {
           const name = id.toString(16).toUpperCase();
-          await listen(service, id, name, v => log(name + ' ← ' + hex(v)));
+          await listen(service, id, name, v => { if (addAudio(v)) $('count').textContent = '받은 소리: ' + (frames.length / 50).toFixed(1) + '초'; else log(name + ' ← ' + hex(v)); });
         }
       } catch (e) { log('서비스 실패: ' + e.message); }
     }
